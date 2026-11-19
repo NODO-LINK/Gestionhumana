@@ -140,6 +140,7 @@
         <div class="flex items-center justify-between flex-wrap gap-2">
           <p class="text-sm text-ink-300 font-mono" id="trab-count-label">0 trabajadores</p>
           <div class="flex items-center gap-2">
+            <button id="btn-ingresos" class="px-3 py-2 rounded-lg border border-ink-200 dark:border-ink-700 text-ink-700 dark:text-ink-200 text-xs font-semibold hover:bg-paper-100 dark:hover:bg-ink-800">📥 Importar fechas de ingreso</button>
             <button id="btn-planilla" class="px-3 py-2 rounded-lg border border-ink-200 dark:border-ink-700 text-ink-700 dark:text-ink-200 text-xs font-semibold hover:bg-paper-100 dark:hover:bg-ink-800">📅 Planilla de horarios</button>
             <button id="btn-cumpleanos" class="px-3 py-2 rounded-lg border border-ink-200 dark:border-ink-700 text-ink-700 dark:text-ink-200 text-xs font-semibold hover:bg-paper-100 dark:hover:bg-ink-800">🎂 Cumpleaños</button>
             <button id="btn-imprimir-trabajadores" class="px-3 py-2 rounded-lg border border-ink-200 dark:border-ink-700 text-ink-700 dark:text-ink-200 text-xs font-semibold hover:bg-paper-100 dark:hover:bg-ink-800">🖨 Imprimir</button>
@@ -1006,6 +1007,28 @@
         <button type="submit" class="px-4 py-2 rounded-lg bg-ink-900 hover:bg-ink-800 dark:bg-amber-500 dark:hover:bg-amber-400 dark:text-ink-950 text-white text-sm font-semibold">Guardar</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- ===================== MODAL: IMPORTAR FECHAS DE INGRESO ===================== -->
+<div id="modal-ingresos" class="hidden fixed inset-0 z-[60] modal-backdrop bg-ink-950/50 flex items-center justify-center p-4">
+  <div class="fade-in bg-white dark:bg-ink-900 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col border border-ink-100 dark:border-ink-800">
+    <div class="flex items-center justify-between p-5 pb-3">
+      <div>
+        <h3 class="font-display font-bold text-lg text-ink-900 dark:text-white">📥 Importar fechas de ingreso</h3>
+        <p class="text-xs text-ink-300 mt-0.5">Sube el CSV de la nómina (columnas: cedula; nombre; fecha_ingreso). Se empareja por cédula y, si no coincide, por nombre.</p>
+      </div>
+      <button data-close="modal-ingresos" class="text-ink-300 hover:text-ink-700 dark:hover:text-white text-xl leading-none">×</button>
+    </div>
+    <div class="px-5 pb-3">
+      <input type="file" id="ingresos-archivo" accept=".csv,.txt,text/csv" class="block w-full text-sm file:mr-3 file:px-3 file:py-2 file:rounded-lg file:border-0 file:bg-paper-100 dark:file:bg-ink-800 file:text-xs file:font-semibold">
+    </div>
+    <div id="ingresos-resumen" class="px-5 pb-2 text-sm space-y-1"></div>
+    <div id="ingresos-tabla" class="px-5 pb-3 overflow-y-auto"></div>
+    <div id="ingresos-acciones" class="hidden px-5 pb-5 pt-2 flex justify-end gap-2 border-t border-ink-100 dark:border-ink-800">
+      <button data-close="modal-ingresos" class="px-4 py-2 rounded-lg text-sm font-semibold text-ink-500 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800">Cancelar</button>
+      <button id="btn-ingresos-aplicar" class="px-4 py-2 rounded-lg bg-ink-900 hover:bg-ink-800 dark:bg-amber-500 dark:hover:bg-amber-400 dark:text-ink-950 text-white text-sm font-semibold">Aplicar</button>
+    </div>
   </div>
 </div>
 
@@ -4028,6 +4051,10 @@ $("#planilla-archivo").addEventListener("change", async (e) => {
     const { cambios, sinCambios, noEncontrados } = calcularCambiosPlanilla(lectura);
     const [anio, mes] = lectura.mesISO.split("-").map(Number);
     const nombreMes = `${capitalizar(MESES_ES[mes - 1])} ${anio}`;
+    if (cambios.length === 0 && sinCambios.length === 0) {
+      $("#planilla-preview").innerHTML = `<p class="text-sm text-coral-600 font-semibold">No encontré a ninguno de los ${noEncontrados.length} trabajadores de esta planilla en la app (ahora hay ${state.trabajadores.length} trabajadores cargados). ${state.trabajadores.length === 0 ? "La app no tiene trabajadores cargados: revisa la conexión con Firebase y recarga con Ctrl+F5." : "Descarga una planilla nueva desde esta misma app para que las casillas correspondan a los trabajadores actuales."}</p>`;
+      return;
+    }
     if (cambios.length === 0) {
       $("#planilla-preview").innerHTML = `<p class="text-sm text-ink-500 dark:text-ink-300">Planilla de <b>${nombreMes}</b>: no hay cambios respecto a lo que ya está cargado (${sinCambios.length} trabajador${sinCambios.length === 1 ? "" : "es"} sin cambios).</p>`;
       return;
@@ -4075,6 +4102,204 @@ $("#btn-planilla-aplicar").addEventListener("click", async () => {
   } catch (err) {
     toast("Error al guardar: " + err.message, "error");
   } finally { btn.disabled = false; btn.textContent = "Aplicar cambios"; }
+});
+
+// ===================== IMPORTAR FECHAS DE INGRESO (CSV de la nómina) =====================
+// Lee un CSV con cédula, nombre y fecha de ingreso; empareja cada fila con un trabajador (primero
+// por cédula, luego por nombre), muestra TODO en una vista previa y solo escribe lo que se confirme.
+const escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const claveCedulaIng = (v) => String(v || "").replace(/\D/g, "").replace(/^0+/, "");
+const sinTildesIng = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const tokensPersona = (s) => sinTildesIng(s).replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean);
+
+// Cuántas palabras de A aparecen en B (iguales, o una es el comienzo de la otra: "CARME" ~ "CARMEN").
+function contarTokensComunes(a, b) {
+  const usados = new Set(); let n = 0;
+  a.forEach(x => {
+    const j = b.findIndex((y, i) => !usados.has(i) && (x === y || (x.length >= 3 && y.length >= 3 && (x.startsWith(y) || y.startsWith(x)))));
+    if (j >= 0) { usados.add(j); n++; }
+  });
+  return n;
+}
+
+function dividirLineaCSV(linea, delim) {
+  const out = []; let cur = "", q = false;
+  for (let i = 0; i < linea.length; i++) {
+    const ch = linea[i];
+    if (q) { if (ch === '"') { if (linea[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === delim) { out.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur);
+  return out.map(x => x.trim());
+}
+
+function fechaIngresoAISO(txt) {
+  const t = String(txt || "").trim();
+  const valida = (y, m, d) => {
+    y = Number(y); m = Number(m); d = Number(d);
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+    return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  };
+  let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return valida(m[1], m[2], m[3]);
+  m = t.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+  if (m) return valida(m[3], m[2], m[1]);
+  return null;
+}
+
+function parsearCSVIngresos(texto) {
+  const lineas = texto.replace(/^\uFEFF/, "").split(/\r?\n/).filter(l => l.trim());
+  if (lineas.length < 2) throw new Error("El archivo está vacío o solo tiene la fila de títulos.");
+  const delim = [";", "\t", ","].map(d => [d, lineas[0].split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const cab = dividirLineaCSV(lineas[0], delim).map(h => sinTildesIng(h).replace(/[^a-z]/g, ""));
+  const iCed = cab.findIndex(h => ["cedula", "ci", "cinro", "documento"].includes(h));
+  const iNom = cab.findIndex(h => ["nombre", "nombres", "nombrecompleto", "trabajador"].includes(h));
+  const iFec = cab.findIndex(h => ["fechaingreso", "fecha", "ingreso", "fingreso"].includes(h));
+  if (iFec < 0 || (iCed < 0 && iNom < 0)) throw new Error("No encuentro las columnas. Deben llamarse: cedula, nombre y fecha_ingreso.");
+  const filas = [], invalidas = [];
+  lineas.slice(1).forEach((l, i) => {
+    const c = dividirLineaCSV(l, delim);
+    const iso = fechaIngresoAISO(c[iFec]);
+    const f = { cedula: iCed >= 0 ? c[iCed] : "", nombre: iNom >= 0 ? c[iNom] : "", iso };
+    if (!iso) invalidas.push(`fila ${i + 2}: "${c[iFec] || ""}"`); else filas.push(f);
+  });
+  return { filas, invalidas };
+}
+
+let ingresosFilas = [];
+
+function emparejarIngresos(filas) {
+  const trabs = state.trabajadores;
+  const porCed = new Map();
+  trabs.forEach(t => { const k = claveCedulaIng(t.cedula); if (k) { if (!porCed.has(k)) porCed.set(k, []); porCed.get(k).push(t); } });
+  const usados = new Set();
+  filas.forEach(f => { f.t = null; f.metodo = ""; f.aviso = ""; f.marcar = false;
+    const c = porCed.get(claveCedulaIng(f.cedula));
+    if (c && c.length === 1 && !usados.has(c[0].id)) {
+      f.t = c[0]; f.metodo = "cédula"; usados.add(c[0].id);
+      // Seguridad: si la cédula coincide pero el nombre no se parece nada, probablemente la cédula está mal leída.
+      if (f.nombre && contarTokensComunes(tokensPersona(f.nombre), tokensPersona(f.t.nombre)) < 2) f.aviso = "La cédula coincide pero el nombre no se parece. Revisa.";
+    }
+  });
+  filas.filter(f => !f.t && f.nombre).forEach(f => {
+    const tp = tokensPersona(f.nombre);
+    let mejor = [], mejorN = 0;
+    trabs.forEach(t => {
+      if (usados.has(t.id)) return;
+      const tw = tokensPersona(t.nombre);
+      const n = contarTokensComunes(tp, tw);
+      if (n >= 2 && n === Math.min(tp.length, tw.length)) { if (n > mejorN) { mejorN = n; mejor = [t]; } else if (n === mejorN) mejor.push(t); }
+    });
+    if (mejor.length === 1) { f.t = mejor[0]; f.metodo = "nombre"; usados.add(f.t.id); }
+  });
+  filas.forEach(f => { f.marcar = !!f.t && !f.aviso; });
+}
+
+function estadoIngreso(f) {
+  if (!f.t) return "sin";
+  return f.t.fechaIngreso === f.iso ? "igual" : "cambia";
+}
+
+function renderIngresos() {
+  const filas = ingresosFilas;
+  const cuenta = (fn) => filas.filter(fn).length;
+  const porCedula = cuenta(f => f.t && f.metodo === "cédula"), porNombre = cuenta(f => f.t && f.metodo === "nombre"), manual = cuenta(f => f.t && f.metodo === "manual");
+  const sin = cuenta(f => !f.t), iguales = cuenta(f => estadoIngreso(f) === "igual");
+  const usados = new Set(filas.filter(f => f.t).map(f => f.t.id));
+  const faltan = state.trabajadores.filter(t => !usados.has(t.id)).sort((a, b) => a.nombre.localeCompare(b.nombre));
+  $("#ingresos-resumen").innerHTML = `
+    <p><b>${filas.length}</b> fila${filas.length === 1 ? "" : "s"} en el archivo · <span class="text-sage-600">${porCedula} por cédula</span>${porNombre ? ` · <span class="text-amber-600">${porNombre} por nombre (revísalas)</span>` : ""}${manual ? ` · ${manual} elegidas a mano` : ""}${sin ? ` · <span class="text-coral-600">${sin} sin emparejar</span>` : ""}${iguales ? ` · ${iguales} ya tienen esa fecha` : ""}</p>
+    ${faltan.length ? `<details class="text-xs text-ink-300"><summary class="cursor-pointer">${faltan.length} trabajador${faltan.length === 1 ? "" : "es"} de la app no aparece${faltan.length === 1 ? "" : "n"} en el archivo (no se tocan)</summary><p class="mt-1">${faltan.map(t => escHtml(t.nombre)).join(" · ")}</p></details>` : ""}`;
+  const opciones = state.trabajadores.slice().sort((a, b) => a.nombre.localeCompare(b.nombre))
+    .filter(t => !usados.has(t.id)).map(t => `<option value="${t.id}">${escHtml(t.nombre)}</option>`).join("");
+  $("#ingresos-tabla").innerHTML = `
+    <div class="overflow-x-auto rounded-lg border border-ink-100 dark:border-ink-800">
+    <table class="w-full text-xs">
+      <thead class="bg-paper-100 dark:bg-ink-800 text-ink-500 dark:text-ink-300 uppercase tracking-wide"><tr><th class="p-2 w-8"></th><th class="text-left p-2">En la nómina</th><th class="p-2">Fecha</th><th class="text-left p-2">Trabajador en la app</th><th class="text-left p-2">Estado</th></tr></thead>
+      <tbody>${filas.map((f, i) => {
+        const est = estadoIngreso(f);
+        const actual = f.t?.fechaIngreso ? formatDateDisplay(f.t.fechaIngreso) : (f.t?.anioIngreso ? String(f.t.anioIngreso) : "—");
+        const estado = !f.t ? `<span class="text-coral-600 font-semibold">No encontrado</span>`
+          : est === "igual" ? `<span class="text-ink-300">Ya tiene esta fecha</span>`
+          : `<span class="${f.t.fechaIngreso ? "text-amber-600" : "text-sage-600"} font-semibold">${f.t.fechaIngreso ? "Cambia de " + actual : "Nueva"}</span>`;
+        return `<tr class="border-t border-ink-100 dark:border-ink-800 ${f.aviso ? "bg-amber-50 dark:bg-amber-900/10" : !f.t ? "bg-coral-50 dark:bg-coral-900/10" : ""}">
+          <td class="p-2 text-center">${f.t && est !== "igual" ? `<input type="checkbox" data-ing-marca="${i}" ${f.marcar ? "checked" : ""}>` : ""}</td>
+          <td class="p-2"><span class="font-semibold">${escHtml(f.nombre)}</span><br><span class="font-mono text-ink-300">${escHtml(f.cedula)}</span></td>
+          <td class="p-2 text-center font-mono">${formatDateDisplay(f.iso)}</td>
+          <td class="p-2">${f.t ? `${escHtml(f.t.nombre)} <span class="text-[10px] text-ink-300">(${f.metodo})</span>${f.aviso ? `<br><span class="text-amber-600">⚠ ${escHtml(f.aviso)}</span>` : ""}`
+            : `<select data-ing-manual="${i}" class="w-full px-2 py-1 rounded border border-ink-100 dark:border-ink-700 bg-paper-50 dark:bg-ink-800"><option value="">— elegir trabajador —</option>${opciones}</select>`}</td>
+          <td class="p-2">${estado}</td></tr>`;
+      }).join("")}</tbody>
+    </table></div>`;
+  actualizarBotonIngresos();
+}
+
+function actualizarBotonIngresos() {
+  const n = ingresosFilas.filter(f => f.t && f.marcar && estadoIngreso(f) !== "igual").length;
+  $("#btn-ingresos-aplicar").textContent = `Aplicar a ${n} trabajador${n === 1 ? "" : "es"}`;
+  $("#btn-ingresos-aplicar").disabled = n === 0;
+  $("#ingresos-acciones").classList.toggle("hidden", ingresosFilas.length === 0);
+}
+
+$("#btn-ingresos").addEventListener("click", () => {
+  ingresosFilas = [];
+  $("#ingresos-archivo").value = "";
+  $("#ingresos-tabla").innerHTML = "";
+  $("#ingresos-acciones").classList.add("hidden");
+  $("#ingresos-resumen").innerHTML = state.trabajadores.length === 0
+    ? `<p class="text-coral-600 font-semibold">⚠ La app no tiene trabajadores cargados ahora mismo (revisa la conexión con Firebase / recarga con Ctrl+F5). Sin ellos no se puede emparejar.</p>` : "";
+  openModal("modal-ingresos");
+});
+
+$("#ingresos-archivo").addEventListener("change", async (e) => {
+  const archivo = e.target.files[0];
+  ingresosFilas = [];
+  $("#ingresos-tabla").innerHTML = ""; $("#ingresos-acciones").classList.add("hidden");
+  if (!archivo) return;
+  try {
+    if (state.trabajadores.length === 0) throw new Error("La app no tiene trabajadores cargados (conexión con Firebase). Recarga con Ctrl+F5 y vuelve a intentar.");
+    const { filas, invalidas } = parsearCSVIngresos(await archivo.text());
+    if (filas.length === 0) throw new Error("No encontré filas con fecha válida.");
+    emparejarIngresos(filas);
+    ingresosFilas = filas;
+    renderIngresos();
+    if (invalidas.length) $("#ingresos-resumen").insertAdjacentHTML("beforeend", `<p class="text-xs text-amber-600">Se ignoraron ${invalidas.length} fila(s) con fecha inválida: ${escHtml(invalidas.slice(0, 5).join(", "))}${invalidas.length > 5 ? "…" : ""}</p>`);
+  } catch (err) {
+    $("#ingresos-resumen").innerHTML = `<p class="text-coral-600 font-semibold">${escHtml(err.message || err)}</p>`;
+  }
+});
+
+$("#ingresos-tabla").addEventListener("change", (e) => {
+  const marca = e.target.closest("[data-ing-marca]");
+  if (marca) { ingresosFilas[Number(marca.dataset.ingMarca)].marcar = marca.checked; actualizarBotonIngresos(); return; }
+  const manual = e.target.closest("[data-ing-manual]");
+  if (manual && manual.value) {
+    const f = ingresosFilas[Number(manual.dataset.ingManual)];
+    f.t = state.trabajadores.find(t => t.id === manual.value); f.metodo = "manual"; f.aviso = ""; f.marcar = true;
+    const y = $("#ingresos-tabla").scrollTop; renderIngresos(); $("#ingresos-tabla").scrollTop = y;
+  }
+});
+
+$("#btn-ingresos-aplicar").addEventListener("click", async () => {
+  const aplicar = ingresosFilas.filter(f => f.t && f.marcar && estadoIngreso(f) !== "igual");
+  if (aplicar.length === 0) return;
+  const btn = $("#btn-ingresos-aplicar"); btn.disabled = true;
+  let hechos = 0;
+  try {
+    for (const f of aplicar) {
+      btn.textContent = `Guardando ${hechos + 1} de ${aplicar.length}…`;
+      await updateDoc(doc(db, COLL_TRABAJADORES, f.t.id), { fechaIngreso: f.iso, anioIngreso: Number(f.iso.slice(0, 4)), actualizado: serverTimestamp() });
+      hechos++;
+    }
+    toast(`Fechas de ingreso guardadas (${hechos})`);
+    closeModal("modal-ingresos");
+  } catch (err) {
+    toast(`Se guardaron ${hechos} de ${aplicar.length}. Error: ${err.message}`, "error");
+    btn.disabled = false; actualizarBotonIngresos();
+  }
 });
 
 // ===================== CUMPLEAÑOS =====================
