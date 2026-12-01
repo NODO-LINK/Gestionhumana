@@ -7,6 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
 <script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 <script>
   tailwind.config = {
     darkMode: 'class',
@@ -874,6 +875,17 @@
   </div>
 </div>
 
+<!-- ===================== MODAL: LINK DE FIRMA POR CELULAR ===================== -->
+<div id="modal-firma-link" class="hidden fixed inset-0 z-[70] modal-backdrop bg-ink-950/50 flex items-center justify-center p-4">
+  <div class="fade-in bg-white dark:bg-ink-900 rounded-2xl w-full max-w-sm p-6 border border-ink-100 dark:border-ink-800 max-h-[92vh] overflow-y-auto">
+    <div class="flex items-center justify-between mb-3">
+      <h3 class="font-display font-bold text-lg text-ink-900 dark:text-white">📱 Firma por celular</h3>
+      <button data-close="modal-firma-link" class="text-ink-300 hover:text-ink-700 dark:hover:text-white text-xl leading-none">×</button>
+    </div>
+    <div id="firma-link-body"></div>
+  </div>
+</div>
+
 <!-- ===================== MODAL: EVALUACIÓN DE DESEMPEÑO ===================== -->
 <div id="modal-evaluacion" class="hidden fixed inset-0 z-[60] modal-backdrop bg-ink-950/50 flex items-center justify-center p-4">
   <div class="fade-in bg-white dark:bg-ink-900 rounded-2xl w-full max-w-md p-6 border border-ink-100 dark:border-ink-800">
@@ -908,6 +920,10 @@
         <input type="url" id="eval-drive-url" placeholder="https://drive.google.com/..." class="w-full mt-1 px-3 py-2 rounded-lg border border-ink-100 dark:border-ink-700 bg-paper-50 dark:bg-ink-800 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-amber-500">
         <p class="text-[11px] text-ink-300 mt-1">Si el soporte ya está subido a Drive, pega aquí el link en vez de adjuntar el archivo.</p>
       </div>
+      <label class="flex items-start gap-2 p-3 rounded-lg bg-paper-50 dark:bg-ink-800 border border-ink-100 dark:border-ink-700 cursor-pointer">
+        <input type="checkbox" id="eval-enviar-firma" checked class="mt-0.5 accent-amber-500">
+        <span class="text-sm"><b>📱 Enviar a firmar por celular</b><br><span class="text-xs text-ink-300">Al guardar se genera un link (y QR) para que el trabajador lea la evaluación y firme con el dedo desde su teléfono.</span></span>
+      </label>
       <div class="pt-2 flex justify-end gap-2">
         <button type="button" data-close="modal-evaluacion" class="px-4 py-2 rounded-lg text-sm font-semibold text-ink-500 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800">Cancelar</button>
         <button type="submit" class="px-4 py-2 rounded-lg bg-ink-900 hover:bg-ink-800 dark:bg-amber-500 dark:hover:bg-amber-400 dark:text-ink-950 text-white text-sm font-semibold">Guardar evaluación</button>
@@ -1219,6 +1235,7 @@ try {
 // ===================== ESTADO =====================
 const state = {
   trabajadores: [],
+  firmas: [],             // solicitudes de firma por celular (docs "firma_<token>" en rrhh_configuracion)
   grupos: [],
   asistExternasTodas: [], // crudo, tal cual viene de la app de asistencia (otra base de Firebase)
   asistenciaManual: [],   // marcaciones/correcciones registradas a mano desde RRHH (rrhh_asistencia_manual)
@@ -3205,6 +3222,7 @@ function renderExpediente() {
             <p class="text-xs text-ink-300 font-mono">${formatDateDisplay(ev.fecha)}</p>
             ${renderAdjunto(ev.documentoUrl, ev.documentoTipo)}
             ${ev.driveUrl ? `<a href="${ev.driveUrl}" target="_blank" class="block mt-1.5 text-xs text-amber-600 hover:underline">📁 Ver en Google Drive</a>` : ""}
+            ${renderEstadoFirma(ev)}
           </div>
           <div class="flex items-center gap-2 shrink-0">
             <span class="text-[11px] font-semibold px-2 py-1 rounded-full ${CALIF_COLOR[ev.calificacion] || "bg-paper-100 dark:bg-ink-800"}">${ev.calificacion}</span>
@@ -3257,6 +3275,14 @@ function renderExpediente() {
   $("#btn-add-doc")?.addEventListener("click", () => { $("#form-documento").reset(); openModal("modal-documento"); });
   $("#btn-add-sancion-exp")?.addEventListener("click", () => openSancionModal(t.id));
   $("#btn-add-evaluacion-exp")?.addEventListener("click", () => openEvaluacionModal());
+  $$("[data-firma-enviar]").forEach(b => b.addEventListener("click", async () => {
+    const ev = (t.evaluaciones || []).find(x => x.id === b.dataset.firmaEnviar);
+    if (!ev) return;
+    try { const f = await crearSolicitudFirma(t, ev); abrirModalFirma(f.id); }
+    catch (err) { toast("No se pudo crear el link de firma: " + err.message, "error"); }
+  }));
+  $$("[data-firma-link]").forEach(b => b.addEventListener("click", () => abrirModalFirma(b.dataset.firmaLink)));
+  $$("[data-firma-imprimir]").forEach(b => b.addEventListener("click", () => imprimirEvaluacionFirmada(t.id, b.dataset.firmaImprimir)));
   $("#btn-add-beneficio-exp")?.addEventListener("click", () => openBeneficioModal());
   $$("[data-add-inc]").forEach(b => b.addEventListener("click", () => openIncidenciaModal(b.dataset.addInc)));
   $$("[data-del-inc]").forEach(b => b.addEventListener("click", () => {
@@ -3265,6 +3291,11 @@ function renderExpediente() {
       const actual = state.trabajadores.find(x => x.id === t.id);
       const nuevaLista = (actual[tipo] || []).filter(x => x.id !== itemId);
       await updateDoc(doc(db, COLL_TRABAJADORES, t.id), { [tipo]: nuevaLista });
+      if (tipo === "evaluaciones") {
+        for (const f of state.firmas.filter(f => f.evaluacionId === itemId)) {
+          try { await deleteDoc(doc(db, COLL_CONFIG, f.id)); } catch (e) { console.error(e); }
+        }
+      }
       toast("Registro eliminado");
     });
   }));
@@ -3678,10 +3709,165 @@ $("#form-evaluacion").addEventListener("submit", async (e) => {
     await updateDoc(doc(db, COLL_TRABAJADORES, t.id), { evaluaciones: [...(t.evaluaciones || []), nuevaEvaluacion] });
     toast("Evaluación guardada");
     closeModal("modal-evaluacion");
+    if ($("#eval-enviar-firma").checked) {
+      const f = await crearSolicitudFirma(t, nuevaEvaluacion);
+      abrirModalFirma(f.id);
+    }
   } catch (err) {
     toast("Error al guardar evaluación: " + err.message, "error");
   }
 });
+
+// ===================== FIRMA DE EVALUACIONES POR CELULAR =====================
+// Cada evaluación puede tener una "solicitud de firma": un doc en rrhh_configuracion con
+// id "firma_<token>" que copia los datos de la evaluación. El trabajador abre firmar.html?t=<token>
+// en su teléfono, la lee, confirma su cédula y firma con el dedo. Esa página solo puede ver
+// ese doc (no el expediente completo).
+let firmaModalActual = null;
+
+function firmaDeEvaluacion(evaluacionId) {
+  const fs = state.firmas.filter(f => f.evaluacionId === evaluacionId);
+  return fs.find(f => f.estado === "firmada") || fs[0] || null;
+}
+
+function fechaFirmaTexto(f) {
+  const ts = f?.fechaFirma;
+  const d = ts?.toDate ? ts.toDate() : (ts ? new Date(ts) : null);
+  return d && !isNaN(d) ? d.toLocaleString("es-ES", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+}
+
+function linkFirma(f) {
+  const token = f.id.replace(/^firma_/, "");
+  return new URL("firmar.html?t=" + token, location.href.split("?")[0].split("#")[0]).href;
+}
+
+function renderEstadoFirma(ev) {
+  const f = firmaDeEvaluacion(ev.id);
+  if (!f) {
+    return `<button data-firma-enviar="${ev.id}" class="mt-2 text-xs font-semibold px-2.5 py-1 rounded-lg border border-amber-500 text-amber-600 hover:bg-amber-500 hover:text-white">📱 Enviar a firmar</button>`;
+  }
+  if (f.estado === "firmada") {
+    return `<div class="mt-2 p-2 rounded-lg bg-sage-50 dark:bg-sage-900/40">
+      <p class="text-xs font-semibold text-sage-600 dark:text-sage-500">✅ Firmada por el trabajador · ${fechaFirmaTexto(f)}</p>
+      ${f.firmaPng ? `<img src="${f.firmaPng}" alt="Firma" class="h-14 mt-1 bg-white rounded border border-ink-100">` : ""}
+      ${f.conforme === false ? `<p class="text-xs text-coral-600 mt-1"><b>No conforme.</b> ${f.observaciones || ""}</p>` : f.observaciones ? `<p class="text-xs text-ink-500 dark:text-ink-300 mt-1">Observaciones: ${f.observaciones}</p>` : ""}
+      <button data-firma-imprimir="${ev.id}" class="mt-1.5 text-xs font-semibold text-amber-600 hover:underline">🖨 Imprimir evaluación firmada</button>
+    </div>`;
+  }
+  return `<div class="mt-2 flex items-center gap-2 flex-wrap">
+    <span class="text-xs font-semibold px-2 py-1 rounded-full bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400">⏳ Pendiente de firma</span>
+    <button data-firma-link="${f.id}" class="text-xs font-semibold text-amber-600 hover:underline">Ver link / QR</button>
+  </div>`;
+}
+
+async function crearSolicitudFirma(t, ev) {
+  const existente = firmaDeEvaluacion(ev.id);
+  if (existente) return existente;
+  const bytes = crypto.getRandomValues(new Uint8Array(15));
+  const token = Array.from(bytes, b => "abcdefghijkmnpqrstuvwxyz23456789"[b % 32]).join("");
+  const id = "firma_" + token;
+  const datos = {
+    tipo: "evaluacion",
+    trabajadorId: t.id,
+    evaluacionId: ev.id,
+    nombre: t.nombre || "",
+    cedula: String(t.cedula || ""),
+    cargo: t.cargo || "",
+    fecha: ev.fecha || "",
+    calificacion: ev.calificacion || "",
+    comentarios: ev.comentarios || "",
+    documentoUrl: ev.documentoUrl || null,
+    documentoTipo: ev.documentoTipo || "",
+    driveUrl: ev.driveUrl || "",
+    estado: "pendiente",
+    creado: serverTimestamp(),
+  };
+  await setDoc(doc(db, COLL_CONFIG, id), datos);
+  const f = { id, ...datos };
+  if (!state.firmas.some(x => x.id === id)) state.firmas.push(f);
+  return f;
+}
+
+function telefonoWhatsApp(tel) {
+  let d = String(tel || "").replace(/\D/g, "");
+  if (!d) return "";
+  if (d.startsWith("00")) d = d.slice(2);
+  if (d.startsWith("0")) d = "58" + d.slice(1);
+  else if (d.length === 10 && d.startsWith("4")) d = "58" + d;
+  return d;
+}
+
+function abrirModalFirma(firmaId) {
+  firmaModalActual = firmaId;
+  pintarModalFirma(firmaId);
+  openModal("modal-firma-link");
+}
+
+function pintarModalFirma(firmaId) {
+  const f = state.firmas.find(x => x.id === firmaId);
+  if (!f) { $("#firma-link-body").innerHTML = `<p class="text-sm text-ink-300">Creando link…</p>`; return; }
+  const url = linkFirma(f);
+  const t = state.trabajadores.find(x => x.id === f.trabajadorId);
+  const tel = telefonoWhatsApp(t?.telefono);
+  const msj = `Hola ${(f.nombre || "").split(" ")[0]}, Gestión Humana te envía tu evaluación de desempeño del ${formatDateDisplay(f.fecha)} para que la leas y la firmes desde tu celular: ${url}`;
+  const wa = (tel ? `https://wa.me/${tel}` : "https://wa.me/") + "?text=" + encodeURIComponent(msj);
+  let qrSvg = "";
+  try { const qr = qrcode(0, "M"); qr.addData(url); qr.make(); qrSvg = qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true }); } catch (e) { qrSvg = ""; }
+  const firmada = f.estado === "firmada";
+  $("#firma-link-body").innerHTML = `
+    <p class="text-sm"><b>${f.nombre}</b> · CI ${f.cedula || "—"}</p>
+    <p class="text-xs text-ink-300 mb-3">Evaluación del ${formatDateDisplay(f.fecha)} · ${f.calificacion}</p>
+    ${firmada ? `<div class="p-3 rounded-lg bg-sage-50 dark:bg-sage-900/40 text-sm text-sage-600 dark:text-sage-500 font-semibold mb-3">✅ Ya la firmó el ${fechaFirmaTexto(f)}</div>`
+              : `<div class="p-2 rounded-lg bg-amber-100 dark:bg-amber-900/40 text-xs text-amber-600 dark:text-amber-400 font-semibold mb-3">⏳ Esperando la firma… esta ventana se actualiza sola.</div>`}
+    ${qrSvg && !firmada ? `<div class="bg-white p-2 rounded-xl border border-ink-100 w-48 h-48 mx-auto mb-2">${qrSvg}</div>
+      <p class="text-[11px] text-ink-300 text-center mb-3">El trabajador puede escanear este QR con su celular.</p>` : ""}
+    <input readonly value="${url}" class="w-full px-3 py-2 rounded-lg border border-ink-100 dark:border-ink-700 bg-paper-50 dark:bg-ink-800 text-xs font-mono mb-3" onclick="this.select()">
+    <div class="grid grid-cols-1 gap-2">
+      ${firmada ? "" : `<a href="${wa}" target="_blank" class="text-center px-4 py-2 rounded-lg bg-sage-500 hover:bg-sage-600 text-white text-sm font-semibold">Enviar por WhatsApp${tel ? "" : " (elegir contacto)"}</a>`}
+      <button id="btn-firma-copiar" class="px-4 py-2 rounded-lg border border-ink-100 dark:border-ink-700 text-sm font-semibold">Copiar link</button>
+      ${firmada ? "" : `<a href="${url}" target="_blank" class="text-center px-4 py-2 rounded-lg border border-ink-100 dark:border-ink-700 text-sm font-semibold">Abrir aquí (firmar en este equipo)</a>`}
+    </div>`;
+  $("#btn-firma-copiar").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(url); toast("Link copiado"); }
+    catch { toast("No se pudo copiar; selecciona el link y cópialo a mano", "info"); }
+  });
+}
+
+function imprimirEvaluacionFirmada(trabajadorId, evaluacionId) {
+  const t = state.trabajadores.find(x => x.id === trabajadorId);
+  const ev = (t?.evaluaciones || []).find(x => x.id === evaluacionId);
+  const f = firmaDeEvaluacion(evaluacionId);
+  if (!t || !ev) return;
+  const esImg = (ev.documentoTipo || "").startsWith("image/") && ev.documentoUrl;
+  $("#print-area").innerHTML = `
+    <div style="font-family: Arial, Helvetica, sans-serif; color:#111;">
+      <div style="border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:14px;display:flex;align-items:center;gap:8px;">
+        <img src="${LOGO_INSTITUCION}" style="width:40px;height:40px;object-fit:contain;">
+        <div><h1 style="font-size:18px;margin:0;">Gestión Humana</h1>
+        <p style="font-size:12px;color:#555;margin:2px 0 0;">Evaluación de desempeño</p></div>
+      </div>
+      <p style="font-size:13px;margin:4px 0;"><b>Trabajador:</b> ${t.nombre} &nbsp; · &nbsp; <b>CI:</b> ${t.cedula || "—"} &nbsp; · &nbsp; <b>Cargo:</b> ${t.cargo || "—"}</p>
+      <p style="font-size:13px;margin:4px 0;"><b>Fecha de la evaluación:</b> ${formatDateDisplay(ev.fecha)} &nbsp; · &nbsp; <b>Calificación:</b> ${ev.calificacion}</p>
+      <h3 style="font-size:13px;margin:16px 0 6px;border-bottom:1px solid #ccc;padding-bottom:4px;">Comentarios</h3>
+      <p style="font-size:12px;white-space:pre-wrap;">${ev.comentarios || ""}</p>
+      ${esImg ? `<img src="${ev.documentoUrl}" style="max-width:100%;max-height:520px;margin-top:10px;border:1px solid #ccc;">` : ""}
+      ${f?.observaciones || f?.conforme === false ? `<h3 style="font-size:13px;margin:16px 0 6px;border-bottom:1px solid #ccc;padding-bottom:4px;">Observaciones del trabajador</h3>
+        <p style="font-size:12px;">${f.conforme === false ? "<b>No está conforme con la evaluación.</b> " : ""}${f.observaciones || ""}</p>` : ""}
+      <div style="display:flex;justify-content:space-between;gap:30px;margin-top:40px;">
+        <div style="flex:1;text-align:center;">
+          ${f?.firmaPng ? `<img src="${f.firmaPng}" style="height:80px;">` : `<div style="height:80px;"></div>`}
+          <div style="border-top:1px solid #111;font-size:11px;padding-top:4px;">${t.nombre}<br>CI ${t.cedula || "—"} · Trabajador evaluado</div>
+          ${f?.estado === "firmada" ? `<div style="font-size:9px;color:#666;margin-top:3px;">Firmado digitalmente desde celular el ${fechaFirmaTexto(f)}</div>` : ""}
+        </div>
+        <div style="flex:1;text-align:center;">
+          <div style="height:80px;"></div>
+          <div style="border-top:1px solid #111;font-size:11px;padding-top:4px;">Gestión Humana</div>
+        </div>
+      </div>
+      <p style="font-size:10px;color:#999;margin-top:24px;">Generado el ${new Date().toLocaleString("es-ES")}</p>
+    </div>`;
+  dispararImpresionConFotos();
+}
 
 // ===================== BENEFICIOS / HERRAMIENTAS DE TRABAJO =====================
 function openBeneficioModal() {
@@ -4594,7 +4780,7 @@ function imprimirExpediente() {
       ${seccion("Vacaciones", t.vacaciones || [], it => `${it.motivo} — ${formatDateDisplay(it.fechaInicio)} → ${formatDateDisplay(it.fechaFin)}${it.driveUrl ? " · Drive: " + it.driveUrl : ""}`)}
       ${seccion("Amonestaciones", t.amonestaciones || [], it => `${it.motivo} — ${formatDateDisplay(it.fecha)}${it.driveUrl ? " · Drive: " + it.driveUrl : ""}`)}
       ${seccion("Sanciones", t.sanciones || [], it => `${it.motivo} — ${it.duracionHoras}H, ${formatDateTimeDisplay(it.inicio)} → ${formatDateTimeDisplay(it.fin)}${it.driveUrl ? " · Drive: " + it.driveUrl : ""}`)}
-      ${seccion("Evaluaciones de desempeño", t.evaluaciones || [], it => `${it.calificacion} — ${it.comentarios} (${formatDateDisplay(it.fecha)})${it.driveUrl ? " · Drive: " + it.driveUrl : ""}`)}
+      ${seccion("Evaluaciones de desempeño", t.evaluaciones || [], it => { const f = firmaDeEvaluacion(it.id); return `${it.calificacion} — ${it.comentarios} (${formatDateDisplay(it.fecha)})${it.driveUrl ? " · Drive: " + it.driveUrl : ""}${f?.estado === "firmada" ? " · Firmada por el trabajador el " + fechaFirmaTexto(f) : f ? " · Pendiente de firma" : ""}`; })}
       ${seccion("Beneficios y herramientas de trabajo", t.beneficios || [], it => `${it.nombre}${it.descripcion ? " — " + it.descripcion : ""} (${formatDateDisplay(it.fecha)})${it.driveUrl ? " · Drive: " + it.driveUrl : ""}`)}
       ${seccion("Documentos adjuntos", t.documentos || [], d => `${d.nombre} — ${formatDateDisplay(d.fecha)}`)}
       <p style="font-size:10px;color:#999;margin-top:24px;">Generado el ${new Date().toLocaleString("es-ES")}</p>
@@ -4666,6 +4852,14 @@ function iniciarSuscripciones() {
     if (!$("#modal-grupo-miembros").classList.contains("hidden")) renderMiembrosModal();
     publicarAsistenciaHoy();
   }, (err) => { console.error("Error leyendo trabajadores:", err); mostrarErrorDB(err); });
+
+  // Firmas por celular: se guardan en rrhh_configuracion (las reglas de Firestore solo
+  // permiten las colecciones rrhh_ ya existentes) con id "firma_<token>".
+  onSnapshot(collection(db, COLL_CONFIG), (snap) => {
+    state.firmas = snap.docs.filter(d => d.id.startsWith("firma_")).map(d => ({ id: d.id, ...d.data() }));
+    if (state.expedienteId && !$("#modal-expediente").classList.contains("hidden")) renderExpediente();
+    if (firmaModalActual && !$("#modal-firma-link").classList.contains("hidden")) pintarModalFirma(firmaModalActual);
+  }, (err) => console.error("Error leyendo firmas:", err));
 
   onSnapshot(collection(db, COLL_GRUPOS), (snap) => {
     state.grupos = snap.docs.map(d => ({ id: d.id, ...d.data() }));
