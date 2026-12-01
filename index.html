@@ -1218,8 +1218,8 @@ const CAMPO_USER_EMAIL = "email";
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
-  getFirestore, collection, doc, addDoc, updateDoc, deleteDoc, setDoc,
-  onSnapshot, serverTimestamp
+  getFirestore, collection, doc, addDoc, updateDoc, deleteDoc, setDoc, getDoc,
+  onSnapshot, serverTimestamp, query, orderBy, startAt, endAt, documentId
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {
   getStorage, ref as storageRef, uploadBytes, getDownloadURL
@@ -3291,7 +3291,16 @@ function renderExpediente() {
     </div>
     <div class="space-y-2 mt-3">
       ${(t.documentos || []).length === 0 ? `<p class="text-sm text-ink-300 py-6 text-center">Sin documentos.</p>` :
-        t.documentos.slice().reverse().map(d => `
+        t.documentos.slice().reverse().map(d => d.almacen ? `
+        <div class="p-3 rounded-xl border-2 border-amber-500/60 bg-amber-100/40 dark:bg-amber-900/20 flex items-center gap-3">
+          <span class="w-12 h-12 rounded-lg bg-coral-500 text-white flex flex-col items-center justify-center shrink-0 text-[10px] font-bold leading-tight">📕<span>PDF</span></span>
+          <button data-abrir-pdf="${d.id}" class="text-left flex-1 min-w-0">
+            <span class="block text-sm font-semibold text-amber-600 hover:underline truncate">${d.nombre}</span>
+            <span class="block text-xs text-ink-300">${d.paginas ? d.paginas + " páginas · " : ""}${d.kb ? d.kb + " KB · " : ""}toca para abrir</span>
+          </button>
+          <span class="text-xs text-ink-300 font-mono shrink-0">${formatDateDisplay(d.fecha)}</span>
+          <button data-del-inc="documentos::${d.id}" class="text-coral-500 hover:text-coral-700 text-xs shrink-0">🗑</button>
+        </div>` : `
         <div class="p-3 rounded-xl border border-ink-100 dark:border-ink-800 flex items-center gap-3">
           ${(d.tipo || "").startsWith("image/")
             ? `<a href="${d.url}" target="_blank" class="shrink-0"><img src="${d.url}" alt="${d.nombre}" class="w-12 h-12 object-cover rounded-lg border border-ink-100 dark:border-ink-700"></a>`
@@ -3305,6 +3314,11 @@ function renderExpediente() {
     </div>`;
 
   $("#btn-add-doc")?.addEventListener("click", () => { $("#form-documento").reset(); openModal("modal-documento"); });
+  $$("[data-abrir-pdf]").forEach(b => b.addEventListener("click", () => abrirPdfGuardado(t, b.dataset.abrirPdf, b)));
+  // Chrome no deja abrir "data:" en otra pestaña: se convierten a blob al hacer clic.
+  $$('#exp-panel-documentos a[href^="data:"]').forEach(a => a.addEventListener("click", (e) => {
+    e.preventDefault(); abrirDataUrl(a.getAttribute("href"));
+  }));
   $("#btn-add-sancion-exp")?.addEventListener("click", () => openSancionModal(t.id));
   $("#btn-add-evaluacion-exp")?.addEventListener("click", () => openEvaluacionModal());
   $$("[data-firma-enviar]").forEach(b => b.addEventListener("click", async () => {
@@ -3324,6 +3338,10 @@ function renderExpediente() {
       const actual = state.trabajadores.find(x => x.id === t.id);
       const nuevaLista = (actual[tipo] || []).filter(x => x.id !== itemId);
       await updateDoc(doc(db, COLL_TRABAJADORES, t.id), { [tipo]: nuevaLista });
+      if (tipo === "documentos") {
+        const d = (actual.documentos || []).find(x => x.id === itemId);
+        if (d?.almacen) { try { await deleteDoc(doc(db, COLL_CONFIG, d.almacen)); } catch (e) { console.error(e); } }
+      }
       if (tipo === "evaluaciones") {
         for (const f of state.firmas.filter(f => f.evaluacionId === itemId)) {
           try { await deleteDoc(doc(db, COLL_CONFIG, f.id)); } catch (e) { console.error(e); }
@@ -3750,6 +3768,45 @@ $("#form-evaluacion").addEventListener("submit", async (e) => {
     toast("Error al guardar evaluación: " + err.message, "error");
   }
 });
+
+// ===================== DOCUMENTOS: abrir PDF/imagen =====================
+function abrirBlob(blob) {
+  const url = URL.createObjectURL(blob);
+  const w = window.open(url, "_blank");
+  if (!w) { const a = document.createElement("a"); a.href = url; a.target = "_blank"; a.click(); }
+  setTimeout(() => URL.revokeObjectURL(url), 120000);
+}
+
+function abrirDataUrl(dataUrl) {
+  const [cab, b64] = dataUrl.split(",");
+  const mime = (cab.match(/^data:([^;]+)/) || [])[1] || "application/octet-stream";
+  const bin = atob(b64); const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  abrirBlob(new Blob([bytes], { type: mime }));
+}
+
+// Expediente digital: un PDF guardado en rrhh_configuracion/exp_<id> (campo "pdf", bytes),
+// fuera del registro del trabajador para no hacer pesada la lista de trabajadores.
+async function abrirPdfGuardado(t, docId, boton) {
+  const d = (t.documentos || []).find(x => x.id === docId);
+  if (!d?.almacen) return;
+  const ventana = window.open("", "_blank");   // se abre ya, para que el navegador no la bloquee
+  if (ventana) ventana.document.write("<p style='font-family:sans-serif;padding:20px'>Abriendo expediente…</p>");
+  try {
+    if (boton) boton.style.opacity = ".5";
+    const snap = await getDoc(doc(db, COLL_CONFIG, d.almacen));
+    if (!snap.exists()) throw new Error("no se encontró el archivo");
+    const bytes = snap.data().pdf.toUint8Array();
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    if (ventana) ventana.location.href = url; else abrirBlob(new Blob([bytes], { type: "application/pdf" }));
+    setTimeout(() => URL.revokeObjectURL(url), 300000);
+  } catch (err) {
+    if (ventana) ventana.close();
+    toast("No se pudo abrir el expediente: " + err.message, "error");
+  } finally {
+    if (boton) boton.style.opacity = "";
+  }
+}
 
 // ===================== FIRMA DE EVALUACIONES POR CELULAR =====================
 // Cada evaluación puede tener una "solicitud de firma": un doc en rrhh_configuracion con
@@ -5143,10 +5200,14 @@ function iniciarSuscripciones() {
 
   // Firmas por celular: se guardan en rrhh_configuracion (las reglas de Firestore solo
   // permiten las colecciones rrhh_ ya existentes) con id "firma_<token>".
-  onSnapshot(collection(db, COLL_CONFIG), (snap) => {
-    state.firmas = snap.docs.filter(d => d.id.startsWith("firma_")).map(d => ({ id: d.id, ...d.data() }));
-    state.firmasIndice = snap.docs.find(d => d.id === "firmas_indice")?.data()?.t || {};
-    if (!snap.metadata.fromCache) { firmasCargadas = true; programarSyncFirmas(); }
+  let firmasListas = false, indiceListo = false;
+  onSnapshot(doc(db, COLL_CONFIG, "firmas_indice"), (snap) => {
+    state.firmasIndice = snap.data()?.t || {};
+    if (!snap.metadata.fromCache) { indiceListo = true; if (firmasListas) { firmasCargadas = true; programarSyncFirmas(); } }
+  }, (err) => console.error("Error leyendo índice de firmas:", err));
+  onSnapshot(query(collection(db, COLL_CONFIG), orderBy(documentId()), startAt("firma_"), endAt("firma_\uf8ff")), (snap) => {
+    state.firmas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (!snap.metadata.fromCache) { firmasListas = true; if (indiceListo) { firmasCargadas = true; programarSyncFirmas(); } }
     renderFirmasPendientes();
     if (state.expedienteId && !$("#modal-expediente").classList.contains("hidden")) renderExpediente();
     if (firmaModalActual && !$("#modal-firma-link").classList.contains("hidden")) pintarModalFirma(firmaModalActual);
