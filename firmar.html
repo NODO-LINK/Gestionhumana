@@ -234,11 +234,50 @@ function mostrarLista(busqueda) {
         <span class="estado ${falta ? "pend" : "hecho"}">${falta ? "Falta firmar" : "✅ Ya firmó"}</span></button>`;
     }
     document.getElementById("lista").innerHTML = html || `<p class="muted" style="text-align:center;padding:20px;">No aparece nadie con ese nombre. Si no estás en la lista, consulta con Gestión Humana.</p>`;
-    document.querySelectorAll(".persona").forEach(b => b.addEventListener("click", () => abrirPersona(b.dataset.id, document.getElementById("buscar").value)));
+    document.querySelectorAll(".persona").forEach(b => b.addEventListener("click", () => pedirUltimos(b.dataset.id, document.getElementById("buscar").value)));
   };
   document.getElementById("buscar").addEventListener("input", pintar);
   pintar();
   window.scrollTo(0, 0);
+}
+
+async function hashUltimos(trabajadorId, ultimos) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("gh-firma4|" + trabajadorId + "|" + ultimos));
+  return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("").slice(0, 20);
+}
+
+// Antes de ver las evaluaciones: últimos 4 dígitos de la cédula registrada en el sistema.
+function pedirUltimos(id, busqueda) {
+  const p = indice[id];
+  if (!(p.c || []).length) { abrirPersona(id, busqueda); return; }
+  main.innerHTML = `
+    <button class="btn btn-light" id="volver" style="margin-bottom:12px;">← Volver a la lista</button>
+    <div class="card">
+      <p class="lbl">Trabajador</p>
+      <p class="val"><b>${esc(p.n)}</b></p>
+      <p class="lbl" style="margin-top:6px;">Escribe los últimos 4 dígitos de tu cédula</p>
+      <input id="ult" type="text" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="• • • •" style="font-size:28px;letter-spacing:12px;text-align:center;">
+      <p class="err" id="err" style="margin-top:10px;"></p>
+      <button class="btn btn-main" id="entrar" type="button">Ver mis evaluaciones</button>
+    </div>`;
+  botonVolver(busqueda);
+  const inp = document.getElementById("ult");
+  inp.focus();
+  let intentos = 0;
+  const entrar = async () => {
+    const v = soloDigitos(inp.value);
+    const err = document.getElementById("err");
+    if (v.length !== 4) { err.textContent = "Escribe los 4 últimos números de tu cédula."; return; }
+    if (intentos >= 5) { err.textContent = "Demasiados intentos. Vuelve a la lista y elige bien tu nombre, o consulta con Gestión Humana."; return; }
+    if (!p.c.includes(await hashUltimos(id, v))) {
+      intentos++;
+      err.textContent = "Esos números no coinciden con la cédula registrada de este trabajador.";
+      inp.select(); return;
+    }
+    abrirPersona(id, busqueda);
+  };
+  document.getElementById("entrar").addEventListener("click", entrar);
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") entrar(); });
 }
 
 function botonVolver(busqueda) {
@@ -272,7 +311,7 @@ async function abrirPersona(id, busqueda) {
       <div class="card"><p class="lbl">Trabajador</p><p class="val" style="margin:0;"><b>${esc(p.n)}</b><br><span class="muted">${d0.cargo ? esc(d0.cargo) : ""}</span></p>
       <p style="margin:10px 0 0;font-size:15px;">Tienes <b>${items.length} evaluación(es)</b> por firmar. Revísala${items.length > 1 ? "s" : ""} y firma una sola vez abajo: la firma queda en todas.</p></div>
       ${items.length === 1 ? bloqueEvaluacion(d0, false) : bloqueVarias(items)}`,
-    pideCedula: (p.c || []).length ? p.c : null,
+    pideCedula: null,
     alTerminar: async () => {
       try { await updateDoc(doc(db, COLL, "firmas_indice"), { [`t.${id}.p`]: [], [`t.${id}.f`]: (p.f || 0) + items.length }); } catch (e) { console.error(e); }
       indice[id] = { ...p, p: [], f: (p.f || 0) + items.length };

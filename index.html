@@ -3979,10 +3979,12 @@ function linkFirmaGeneral() {
   return new URL("firmar.html", location.href.split("?")[0].split("#")[0]).href;
 }
 
-async function hashCedulaFirma(c) {
+// Hash de los ÚLTIMOS 4 dígitos de la cédula registrada en el sistema (con el id del
+// trabajador, para que el mismo final de cédula no dé el mismo hash en dos personas).
+async function hashCedulaFirma(trabajadorId, c) {
   const d = String(c || "").replace(/\D/g, "");
-  if (!d) return null;
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("gh-firma|" + d));
+  if (d.length < 4) return null;
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("gh-firma4|" + trabajadorId + "|" + d.slice(-4)));
   return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("").slice(0, 20);
 }
 
@@ -4017,8 +4019,8 @@ async function sincronizarFirmas() {
         if (!fi) continue;
         if (fi.estado === "firmada") f++; else p.push(fi.id);
       }
-      const ceds = new Set([t.cedula, ...evs.map(e => e.detalle?.evaluado?.cedula)].map(c => String(c || "").replace(/\D/g, "")).filter(Boolean));
-      const c = (await Promise.all([...ceds].map(hashCedulaFirma))).filter(Boolean).sort();
+      const h = await hashCedulaFirma(t.id, t.cedula);
+      const c = h ? [h] : [];
       indice[t.id] = { n: t.nombre || "", c, p: p.sort(), f };
     }
     if (jsonCanonico(indice) !== jsonCanonico(state.firmasIndice || {})) {
