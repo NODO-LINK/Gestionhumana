@@ -44,9 +44,14 @@
   @keyframes toastIn { from { opacity:0; transform: translateX(20px);} to { opacity:1; transform: translateX(0);} }
   .dial-marker { transition: transform .3s ease; }
   @media (prefers-reduced-motion: reduce) { .fade-in, .toast-in, .dial-marker { animation: none !important; transition: none !important; } }
+  /* Margen de página en 0: así el navegador no imprime su encabezado y pie
+     (link de la página, fecha y título). El margen real lo da el padding de
+     #print-area, que se repite en cada hoja gracias a box-decoration-break. */
+  @page { margin: 0; }
   @media print {
     body > *:not(#print-area) { display: none !important; }
-    #print-area { display: block !important; visibility: visible; position: static; width: 100%; padding: 24px; margin: 0; }
+    #print-area { display: block !important; visibility: visible; position: static; width: 100%; padding: 12mm 12mm; margin: 0;
+      box-sizing: border-box; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
   }
 </style>
 </head>
