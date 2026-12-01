@@ -119,6 +119,16 @@
       <!-- ---------- DASHBOARD ---------- -->
       <section id="view-dashboard" class="space-y-6">
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-4" id="dash-counters"></div>
+        <button id="dash-firmas-card" class="w-full text-left bg-white dark:bg-ink-900 rounded-2xl border border-ink-100 dark:border-ink-800 overflow-hidden hover:border-amber-500 transition">
+          <div class="h-1 bg-amber-500"></div>
+          <div class="p-4 flex items-center justify-between gap-3">
+            <div>
+              <p class="text-xs font-semibold text-ink-300 uppercase tracking-wide">✍️ Faltan por firmar la evaluación</p>
+              <p id="dash-firmas-card-valor" class="text-3xl font-display font-bold mt-1.5 text-ink-900 dark:text-white">—</p>
+            </div>
+            <span class="text-xs font-semibold text-amber-600">Ver lista y enviar →</span>
+          </div>
+        </button>
 
         <div class="bg-white dark:bg-ink-900 rounded-2xl border border-ink-100 dark:border-ink-800 p-5">
           <div class="flex items-center justify-between mb-1 flex-wrap gap-2">
@@ -136,17 +146,22 @@
         </div>
 
         <!-- Pendientes por firmar evaluación (firma por celular) -->
-        <div class="bg-white dark:bg-ink-900 rounded-2xl border border-ink-100 dark:border-ink-800 p-5">
+        <div id="dash-firmas-seccion" class="bg-white dark:bg-ink-900 rounded-2xl border border-ink-100 dark:border-ink-800 p-5 scroll-mt-4">
           <div class="flex items-center justify-between mb-1 flex-wrap gap-2">
-            <h2 class="font-display font-bold text-ink-900 dark:text-white">✍️ Faltan por firmar la evaluación</h2>
+            <h2 class="font-display font-bold text-ink-900 dark:text-white">✍️ Firma de evaluaciones</h2>
             <div class="flex items-center gap-2 flex-wrap">
-              <input type="search" id="firmas-pend-buscar" placeholder="Buscar nombre o cédula…" class="px-2.5 py-1.5 rounded-lg border border-ink-200 dark:border-ink-700 bg-paper-50 dark:bg-ink-800 text-xs w-44">
+              <button id="btn-firmas-link-general" class="px-2.5 py-1.5 rounded-lg bg-ink-900 hover:bg-ink-800 dark:bg-amber-500 dark:hover:bg-amber-400 dark:text-ink-950 text-white text-xs font-semibold">🔗 Link general / QR</button>
+              <button id="btn-firmas-enviar-lista" class="px-2.5 py-1.5 rounded-lg bg-sage-500 hover:bg-sage-600 text-white text-xs font-semibold">📣 Enviar al grupo quién falta</button>
+              <button id="btn-firmas-copiar-lista" class="px-2.5 py-1.5 rounded-lg border border-ink-200 dark:border-ink-700 text-ink-700 dark:text-ink-200 text-xs font-semibold hover:bg-paper-100 dark:hover:bg-ink-800">📋 Copiar lista</button>
               <button id="btn-imprimir-firmas-pend" class="px-2.5 py-1.5 rounded-lg border border-ink-200 dark:border-ink-700 text-ink-700 dark:text-ink-200 text-xs font-semibold hover:bg-paper-100 dark:hover:bg-ink-800">🖨 Imprimir</button>
             </div>
           </div>
           <p id="firmas-pend-resumen" class="text-xs text-ink-300 mb-3"></p>
-          <div id="firmas-pend-filtros" class="flex gap-2 flex-wrap mb-3"></div>
-          <div id="firmas-pend-list" class="space-y-2 max-h-[520px] overflow-y-auto pr-1"></div>
+          <div class="flex items-center justify-between gap-2 flex-wrap mb-3">
+            <div id="firmas-pend-filtros" class="flex gap-2 flex-wrap"></div>
+            <input type="search" id="firmas-pend-buscar" placeholder="Buscar nombre o cédula…" class="px-2.5 py-1.5 rounded-lg border border-ink-200 dark:border-ink-700 bg-paper-50 dark:bg-ink-800 text-xs w-52">
+          </div>
+          <div id="firmas-pend-list" class="space-y-2 max-h-[560px] overflow-y-auto pr-1"></div>
         </div>
       </section>
 
@@ -3778,12 +3793,12 @@ function renderEstadoFirma(ev) {
   </div>`;
 }
 
+// id fijo por evaluación ("firma_ev<id>") y merge sin campo "estado": si dos paneles la crean
+// a la vez, o si ya estaba firmada, no se pisa nada. Sin "estado" = pendiente.
 async function crearSolicitudFirma(t, ev) {
   const existente = firmaDeEvaluacion(ev.id);
   if (existente) return existente;
-  const bytes = crypto.getRandomValues(new Uint8Array(15));
-  const token = Array.from(bytes, b => "abcdefghijkmnpqrstuvwxyz23456789"[b % 32]).join("");
-  const id = "firma_" + token;
+  const id = "firma_ev" + String(ev.id).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 48);
   const datos = {
     tipo: "evaluacion",
     trabajadorId: t.id,
@@ -3800,10 +3815,9 @@ async function crearSolicitudFirma(t, ev) {
     detalle: ev.detalle || null,
     rangoActuacion: ev.rangoActuacion || "",
     periodoTexto: ev.periodoTexto || "",
-    estado: "pendiente",
     creado: serverTimestamp(),
   };
-  await setDoc(doc(db, COLL_CONFIG, id), datos);
+  await setDoc(doc(db, COLL_CONFIG, id), datos, { merge: true });
   const f = { id, ...datos };
   if (!state.firmas.some(x => x.id === id)) state.firmas.push(f);
   return f;
@@ -3953,84 +3967,187 @@ function htmlFormatoOficial(ev, f) {
   </div>`;
 }
 
-// ---------- Dashboard: quién falta por firmar la evaluación ----------
-// Una fila por cada evaluación sin firmar de un trabajador activo.
-let firmasPendFiltro = "todas";
-function listaFirmasPendientes() {
-  const filas = [];
-  let firmadas = 0;
+// ---------- Firma con LINK GENERAL (para el grupo de WhatsApp) ----------
+// firmar.html (sin ?t=) lee el doc público rrhh_configuracion/firmas_indice:
+//   { t: { <trabajadorId>: { n: nombre, c: [hash cédula...], p: [ids de firma pendientes], f: nº firmadas } } }
+// El trabajador busca su nombre, confirma la cédula (se compara el hash) y firma una vez
+// para todas sus evaluaciones pendientes. Este panel mantiene el índice al día y crea
+// la solicitud de firma de cada evaluación que no la tenga.
+let firmasCargadas = false, trabajadoresCargados = false, sincronizandoFirmas = false, timerSyncFirmas = null;
+
+function linkFirmaGeneral() {
+  return new URL("firmar.html", location.href.split("?")[0].split("#")[0]).href;
+}
+
+async function hashCedulaFirma(c) {
+  const d = String(c || "").replace(/\D/g, "");
+  if (!d) return null;
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("gh-firma|" + d));
+  return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("").slice(0, 20);
+}
+
+function jsonCanonico(o) {
+  if (Array.isArray(o)) return "[" + o.map(jsonCanonico).join(",") + "]";
+  if (o && typeof o === "object") return "{" + Object.keys(o).sort().map(k => JSON.stringify(k) + ":" + jsonCanonico(o[k])).join(",") + "}";
+  return JSON.stringify(o);
+}
+
+function programarSyncFirmas() {
+  clearTimeout(timerSyncFirmas);
+  timerSyncFirmas = setTimeout(sincronizarFirmas, 2000);
+}
+
+async function sincronizarFirmas() {
+  if (!firmasCargadas || !trabajadoresCargados || sincronizandoFirmas) return;
+  sincronizandoFirmas = true;
+  try {
+    const activos = state.trabajadores.filter(t => t.estatus === "activo");
+    for (const t of activos) {
+      for (const ev of (t.evaluaciones || [])) {
+        if (!firmaDeEvaluacion(ev.id)) await crearSolicitudFirma(t, ev);
+      }
+    }
+    const indice = {};
+    for (const t of activos) {
+      const evs = t.evaluaciones || [];
+      if (!evs.length) continue;
+      const p = []; let f = 0;
+      for (const ev of evs) {
+        const fi = firmaDeEvaluacion(ev.id);
+        if (!fi) continue;
+        if (fi.estado === "firmada") f++; else p.push(fi.id);
+      }
+      const ceds = new Set([t.cedula, ...evs.map(e => e.detalle?.evaluado?.cedula)].map(c => String(c || "").replace(/\D/g, "")).filter(Boolean));
+      const c = (await Promise.all([...ceds].map(hashCedulaFirma))).filter(Boolean).sort();
+      indice[t.id] = { n: t.nombre || "", c, p: p.sort(), f };
+    }
+    if (jsonCanonico(indice) !== jsonCanonico(state.firmasIndice || {})) {
+      await setDoc(doc(db, COLL_CONFIG, "firmas_indice"), { t: indice, actualizado: serverTimestamp() });
+    }
+  } catch (err) {
+    console.error("Error sincronizando firmas:", err);
+  } finally {
+    sincronizandoFirmas = false;
+  }
+}
+
+// ---------- Dashboard: quién falta por firmar ----------
+let firmasPendFiltro = "faltan";
+function resumenFirmasPorTrabajador() {
+  const faltan = [], firmaron = [];
   state.trabajadores.filter(t => t.estatus === "activo").forEach(t => {
-    (t.evaluaciones || []).forEach(ev => {
-      const f = firmaDeEvaluacion(ev.id);
-      if (f?.estado === "firmada") { firmadas++; return; }
-      filas.push({ t, ev, f, estado: f ? "enviada" : "sin_enviar" });
-    });
+    const evs = t.evaluaciones || [];
+    if (!evs.length) return;
+    const pend = evs.filter(ev => firmaDeEvaluacion(ev.id)?.estado !== "firmada");
+    const fila = { t, total: evs.length, pendientes: pend.length };
+    (pend.length ? faltan : firmaron).push(fila);
   });
-  filas.sort((a, b) => (a.t.nombre || "").localeCompare(b.t.nombre || "") || (a.ev.fecha || "").localeCompare(b.ev.fecha || ""));
-  return { filas, firmadas };
+  const orden = (a, b) => (a.t.nombre || "").localeCompare(b.t.nombre || "");
+  return { faltan: faltan.sort(orden), firmaron: firmaron.sort(orden) };
+}
+
+function mensajeGrupoFirmas(incluirLista) {
+  const { faltan } = resumenFirmasPorTrabajador();
+  let m = `*Gestión Humana – Firma de evaluaciones de desempeño*\n\nEntra a este link, busca tu nombre, confirma tu cédula y firma con el dedo (una sola firma para todas tus evaluaciones):\n${linkFirmaGeneral()}`;
+  if (incluirLista && faltan.length) m += `\n\n*Faltan por firmar (${faltan.length}):*\n` + faltan.map((x, i) => `${i + 1}. ${x.t.nombre}`).join("\n");
+  return m;
 }
 
 function renderFirmasPendientes() {
   const cont = $("#firmas-pend-list");
   if (!cont) return;
-  const { filas, firmadas } = listaFirmasPendientes();
-  const sinEnviar = filas.filter(x => x.estado === "sin_enviar").length;
-  const enviadas = filas.length - sinEnviar;
-  $("#firmas-pend-resumen").textContent = filas.length
-    ? `${filas.length} evaluación(es) sin firmar · ${firmadas} ya firmada(s). La lista se actualiza sola cuando alguien firma.`
-    : (firmadas ? `Todas las evaluaciones están firmadas (${firmadas}).` : "No hay evaluaciones registradas todavía.");
+  const { faltan, firmaron } = resumenFirmasPorTrabajador();
+  const tarjeta = $("#dash-firmas-card-valor");
+  if (tarjeta) tarjeta.textContent = faltan.length;
+  $("#firmas-pend-resumen").textContent = (faltan.length + firmaron.length)
+    ? `${faltan.length} trabajador(es) faltan por firmar · ${firmaron.length} ya firmaron. Se actualiza sola cuando alguien firma.`
+    : "No hay evaluaciones registradas todavía.";
   const chip = (id, txt, n) => `<button data-firmas-filtro="${id}" class="text-xs font-semibold px-3 py-1.5 rounded-full border ${firmasPendFiltro === id ? "bg-ink-900 text-white border-ink-900 dark:bg-amber-500 dark:text-ink-950 dark:border-amber-500" : "border-ink-200 dark:border-ink-700 text-ink-500 dark:text-ink-300"}">${txt} (${n})</button>`;
-  $("#firmas-pend-filtros").innerHTML = chip("todas", "Todas", filas.length) + chip("sin_enviar", "Sin enviar", sinEnviar) + chip("enviada", "Enviadas, esperando firma", enviadas);
+  $("#firmas-pend-filtros").innerHTML = chip("faltan", "Faltan por firmar", faltan.length) + chip("firmaron", "Ya firmaron", firmaron.length);
   $$("[data-firmas-filtro]").forEach(b => b.addEventListener("click", () => { firmasPendFiltro = b.dataset.firmasFiltro; renderFirmasPendientes(); }));
 
   const q = ($("#firmas-pend-buscar").value || "").trim().toLowerCase();
   const qDig = q.replace(/\D/g, "");
-  const visibles = filas.filter(x => (firmasPendFiltro === "todas" || x.estado === firmasPendFiltro) &&
-    (!q || (x.t.nombre || "").toLowerCase().includes(q) || (qDig && String(x.t.cedula || "").replace(/\D/g, "").includes(qDig))));
+  const base = firmasPendFiltro === "faltan" ? faltan : firmaron;
+  const visibles = base.filter(x => !q || (x.t.nombre || "").toLowerCase().includes(q) || (qDig && String(x.t.cedula || "").replace(/\D/g, "").includes(qDig)));
   if (!visibles.length) {
-    cont.innerHTML = `<p class="text-sm text-ink-300 py-6 text-center">${filas.length ? "Nadie con ese filtro." : "✅ Nadie pendiente."}</p>`;
+    cont.innerHTML = `<p class="text-sm text-ink-300 py-6 text-center">${base.length ? "Nadie con esa búsqueda." : firmasPendFiltro === "faltan" ? "✅ Ya firmaron todos." : "Todavía no ha firmado nadie."}</p>`;
     return;
   }
-  cont.innerHTML = visibles.map(({ t, ev, f, estado }) => `
+  cont.innerHTML = visibles.map(({ t, total, pendientes }, i) => {
+    const tel = telefonoWhatsApp(t.telefono);
+    const msj = `Hola ${(t.nombre || "").split(" ")[0]}, te falta firmar tu evaluación de desempeño. Entra aquí, busca tu nombre y firma desde tu celular: ${linkFirmaGeneral()}`;
+    return `
     <div class="p-3 rounded-xl border border-ink-100 dark:border-ink-800 flex items-center justify-between gap-3 flex-wrap">
-      <button data-firmas-exp="${t.id}" class="min-w-0 text-left">
-        <p class="text-sm font-semibold text-ink-900 dark:text-white hover:underline">${t.nombre}</p>
-        <p class="text-xs text-ink-300 font-mono">CI ${t.cedula || "—"} · ${t.cargo || "—"} · Evaluación ${formatDateDisplay(ev.fecha)} · ${ev.calificacion || ""}</p>
+      <button data-firmas-exp="${t.id}" class="min-w-0 text-left flex items-start gap-2">
+        <span class="text-xs font-mono text-ink-300 w-6 text-right pt-0.5">${i + 1}.</span>
+        <span><span class="block text-sm font-semibold text-ink-900 dark:text-white hover:underline">${t.nombre}</span>
+        <span class="block text-xs text-ink-300 font-mono">CI ${t.cedula || "—"} · ${t.cargo || "—"}</span></span>
       </button>
       <div class="flex items-center gap-2 shrink-0">
-        ${estado === "sin_enviar"
-          ? `<span class="text-[11px] font-semibold px-2 py-1 rounded-full bg-paper-200 text-ink-500 dark:bg-ink-800 dark:text-ink-300">Sin enviar</span>
-             <button data-firmas-enviar="${t.id}::${ev.id}" class="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-ink-950">📱 Enviar a firmar</button>`
-          : `<span class="text-[11px] font-semibold px-2 py-1 rounded-full bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400">⏳ Esperando firma</span>
-             <button data-firmas-link="${f.id}" class="text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-amber-500 text-amber-600 hover:bg-amber-500 hover:text-white">Link / QR</button>`}
+        ${pendientes
+          ? `<span class="text-[11px] font-semibold px-2 py-1 rounded-full bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400">⏳ ${pendientes} de ${total} sin firmar</span>
+             ${tel ? `<a href="https://wa.me/${tel}?text=${encodeURIComponent(msj)}" target="_blank" class="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-sage-500 hover:bg-sage-600 text-white">Recordar por WhatsApp</a>` : ""}`
+          : `<span class="text-[11px] font-semibold px-2 py-1 rounded-full bg-sage-50 text-sage-600 dark:bg-sage-900/40 dark:text-sage-500">✅ Firmó ${total} evaluación(es)</span>`}
       </div>
-    </div>`).join("");
+    </div>`;
+  }).join("");
   $$("[data-firmas-exp]").forEach(b => b.addEventListener("click", () => openExpediente(b.dataset.firmasExp, "evaluacion")));
-  $$("[data-firmas-link]").forEach(b => b.addEventListener("click", () => abrirModalFirma(b.dataset.firmasLink)));
-  $$("[data-firmas-enviar]").forEach(b => b.addEventListener("click", async () => {
-    const [tid, eid] = b.dataset.firmasEnviar.split("::");
-    const t = state.trabajadores.find(x => x.id === tid);
-    const ev = (t?.evaluaciones || []).find(x => x.id === eid);
-    if (!ev) return;
-    b.disabled = true;
-    try { const f = await crearSolicitudFirma(t, ev); abrirModalFirma(f.id); }
-    catch (err) { toast("No se pudo crear el link de firma: " + err.message, "error"); b.disabled = false; }
-  }));
 }
 $("#firmas-pend-buscar").addEventListener("input", renderFirmasPendientes);
 
+// Tarjeta del dashboard "Faltan por firmar": lleva al listado
+$("#dash-firmas-card").addEventListener("click", () => {
+  firmasPendFiltro = "faltan";
+  renderFirmasPendientes();
+  $("#dash-firmas-seccion").scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
+// Link general: ventana con QR, copiar y WhatsApp
+$("#btn-firmas-link-general").addEventListener("click", () => {
+  const url = linkFirmaGeneral();
+  let qrSvg = "";
+  try { const qr = qrcode(0, "M"); qr.addData(url); qr.make(); qrSvg = qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true }); } catch (e) { qrSvg = ""; }
+  firmaModalActual = null;
+  $("#firma-link-body").innerHTML = `
+    <p class="text-sm mb-1"><b>Link general de firma</b></p>
+    <p class="text-xs text-ink-300 mb-3">Es el mismo para todos. Cada trabajador busca su nombre, confirma su cédula y firma todas sus evaluaciones de una vez.</p>
+    ${qrSvg ? `<div class="bg-white p-2 rounded-xl border border-ink-100 w-48 h-48 mx-auto mb-3">${qrSvg}</div>` : ""}
+    <input readonly value="${url}" class="w-full px-3 py-2 rounded-lg border border-ink-100 dark:border-ink-700 bg-paper-50 dark:bg-ink-800 text-xs font-mono mb-3" onclick="this.select()">
+    <div class="grid grid-cols-1 gap-2">
+      <a href="https://wa.me/?text=${encodeURIComponent(mensajeGrupoFirmas(false))}" target="_blank" class="text-center px-4 py-2 rounded-lg bg-sage-500 hover:bg-sage-600 text-white text-sm font-semibold">Enviar link al grupo por WhatsApp</a>
+      <button id="btn-firma-copiar" class="px-4 py-2 rounded-lg border border-ink-100 dark:border-ink-700 text-sm font-semibold">Copiar link</button>
+    </div>`;
+  $("#btn-firma-copiar").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(url); toast("Link copiado"); }
+    catch { toast("No se pudo copiar; selecciona el link y cópialo a mano", "info"); }
+  });
+  openModal("modal-firma-link");
+});
+
+// Enviar al grupo el link + la lista de quién falta
+$("#btn-firmas-enviar-lista").addEventListener("click", () => {
+  window.open("https://wa.me/?text=" + encodeURIComponent(mensajeGrupoFirmas(true)), "_blank");
+});
+$("#btn-firmas-copiar-lista").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(mensajeGrupoFirmas(true)); toast("Lista copiada: pégala en el grupo"); }
+  catch { toast("No se pudo copiar", "error"); }
+});
+
 $("#btn-imprimir-firmas-pend").addEventListener("click", () => {
-  const { filas } = listaFirmasPendientes();
+  const { faltan, firmaron } = resumenFirmasPorTrabajador();
+  const lista = firmasPendFiltro === "faltan" ? faltan : firmaron;
+  const titulo = firmasPendFiltro === "faltan" ? "Trabajadores que faltan por firmar la evaluación de desempeño" : "Trabajadores que ya firmaron la evaluación de desempeño";
   $("#print-area").innerHTML = `
     <div style="font-family: Arial, Helvetica, sans-serif; color:#111;">
       <div style="border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:12px;display:flex;align-items:center;gap:8px;">
         <img src="${LOGO_INSTITUCION}" style="width:34px;height:34px;object-fit:contain;">
         <div><h1 style="font-size:18px;margin:0;">Gestión Humana</h1>
-        <p style="font-size:12px;color:#555;margin:2px 0 0;">Trabajadores que faltan por firmar la evaluación de desempeño (${filas.length})</p></div>
+        <p style="font-size:12px;color:#555;margin:2px 0 0;">${titulo} (${lista.length})</p></div>
       </div>
       <table style="width:100%;border-collapse:collapse;font-size:11px;">
-        <thead><tr>${["#", "Trabajador", "Cédula", "Cargo", "Fecha evaluación", "Estado"].map(h => `<th style="text-align:left;border-bottom:1px solid #999;padding:4px;">${h}</th>`).join("")}</tr></thead>
-        <tbody>${filas.map((x, i) => `<tr>${[i + 1, x.t.nombre, x.t.cedula || "—", x.t.cargo || "—", formatDateDisplay(x.ev.fecha), x.estado === "enviada" ? "Enviada, esperando firma" : "Sin enviar"].map(v => `<td style="border-bottom:1px solid #ddd;padding:4px;">${v}</td>`).join("")}</tr>`).join("")}</tbody>
+        <thead><tr>${["#", "Trabajador", "Cédula", "Cargo", "Evaluaciones"].map(h => `<th style="text-align:left;border-bottom:1px solid #999;padding:4px;">${h}</th>`).join("")}</tr></thead>
+        <tbody>${lista.map((x, i) => `<tr>${[i + 1, x.t.nombre, x.t.cedula || "—", x.t.cargo || "—", x.pendientes ? `${x.pendientes} de ${x.total} sin firmar` : `${x.total} firmada(s)`].map(v => `<td style="border-bottom:1px solid #ddd;padding:4px;">${v}</td>`).join("")}</tr>`).join("")}</tbody>
       </table>
       <p style="font-size:10px;color:#999;margin-top:20px;">Generado el ${new Date().toLocaleString("es-ES")}</p>
     </div>`;
@@ -5019,12 +5136,15 @@ function iniciarSuscripciones() {
     if (state.expedienteId && !$("#modal-expediente").classList.contains("hidden")) renderExpediente();
     if (!$("#modal-grupo-miembros").classList.contains("hidden")) renderMiembrosModal();
     publicarAsistenciaHoy();
+    if (!snap.metadata.fromCache) { trabajadoresCargados = true; programarSyncFirmas(); }
   }, (err) => { console.error("Error leyendo trabajadores:", err); mostrarErrorDB(err); });
 
   // Firmas por celular: se guardan en rrhh_configuracion (las reglas de Firestore solo
   // permiten las colecciones rrhh_ ya existentes) con id "firma_<token>".
   onSnapshot(collection(db, COLL_CONFIG), (snap) => {
     state.firmas = snap.docs.filter(d => d.id.startsWith("firma_")).map(d => ({ id: d.id, ...d.data() }));
+    state.firmasIndice = snap.docs.find(d => d.id === "firmas_indice")?.data()?.t || {};
+    if (!snap.metadata.fromCache) { firmasCargadas = true; programarSyncFirmas(); }
     renderFirmasPendientes();
     if (state.expedienteId && !$("#modal-expediente").classList.contains("hidden")) renderExpediente();
     if (firmaModalActual && !$("#modal-firma-link").classList.contains("hidden")) pintarModalFirma(firmaModalActual);
