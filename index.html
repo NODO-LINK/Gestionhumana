@@ -3221,7 +3221,7 @@ function renderExpediente() {
         }).join("")}
     </div>`;
 
-  const CALIF_COLOR = { Excelente: "bg-sage-50 text-sage-600 dark:bg-sage-900/40 dark:text-sage-500", Bueno: "bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400", Regular: "bg-paper-200 text-ink-500 dark:bg-ink-800 dark:text-ink-300", Deficiente: "bg-coral-100 text-coral-600 dark:bg-coral-900/40 dark:text-coral-500" };
+  const CALIF_COLOR = { Excelente: "bg-sage-50 text-sage-600 dark:bg-sage-900/40 dark:text-sage-500", "Muy Bueno": "bg-sage-50 text-sage-600 dark:bg-sage-900/40 dark:text-sage-500", Bueno: "bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400", Regular: "bg-paper-200 text-ink-500 dark:bg-ink-800 dark:text-ink-300", Deficiente: "bg-coral-100 text-coral-600 dark:bg-coral-900/40 dark:text-coral-500" };
   const itemsEvaluaciones = t.evaluaciones || [];
   $("#exp-panel-evaluacion").innerHTML = `
     <div class="flex justify-between items-center">
@@ -3237,6 +3237,8 @@ function renderExpediente() {
             <p class="text-xs text-ink-300 font-mono">${formatDateDisplay(ev.fecha)}</p>
             ${renderAdjunto(ev.documentoUrl, ev.documentoTipo)}
             ${ev.driveUrl ? `<a href="${ev.driveUrl}" target="_blank" class="block mt-1.5 text-xs text-amber-600 hover:underline">📁 Ver en Google Drive</a>` : ""}
+            ${ev.detalle ? `<p class="text-xs text-ink-500 dark:text-ink-300 mt-1">📋 ${ev.periodoTexto || ""} · Total <b>${ev.detalle.totalFinal ?? "—"}</b> pts · ${ev.rangoActuacion || ""}</p>
+              <button data-eval-imprimir="${ev.id}" class="mt-1 text-xs font-semibold text-amber-600 hover:underline">🖨 Ver / imprimir formato oficial</button>` : ""}
             ${renderEstadoFirma(ev)}
           </div>
           <div class="flex items-center gap-2 shrink-0">
@@ -3298,6 +3300,7 @@ function renderExpediente() {
   }));
   $$("[data-firma-link]").forEach(b => b.addEventListener("click", () => abrirModalFirma(b.dataset.firmaLink)));
   $$("[data-firma-imprimir]").forEach(b => b.addEventListener("click", () => imprimirEvaluacionFirmada(t.id, b.dataset.firmaImprimir)));
+  $$("[data-eval-imprimir]").forEach(b => b.addEventListener("click", () => imprimirEvaluacionFirmada(t.id, b.dataset.evalImprimir)));
   $("#btn-add-beneficio-exp")?.addEventListener("click", () => openBeneficioModal());
   $$("[data-add-inc]").forEach(b => b.addEventListener("click", () => openIncidenciaModal(b.dataset.addInc)));
   $$("[data-del-inc]").forEach(b => b.addEventListener("click", () => {
@@ -3794,6 +3797,9 @@ async function crearSolicitudFirma(t, ev) {
     documentoUrl: ev.documentoUrl || null,
     documentoTipo: ev.documentoTipo || "",
     driveUrl: ev.driveUrl || "",
+    detalle: ev.detalle || null,
+    rangoActuacion: ev.rangoActuacion || "",
+    periodoTexto: ev.periodoTexto || "",
     estado: "pendiente",
     creado: serverTimestamp(),
   };
@@ -3853,6 +3859,7 @@ function imprimirEvaluacionFirmada(trabajadorId, evaluacionId) {
   const ev = (t?.evaluaciones || []).find(x => x.id === evaluacionId);
   const f = firmaDeEvaluacion(evaluacionId);
   if (!t || !ev) return;
+  if (ev.detalle) { $("#print-area").innerHTML = htmlFormatoOficial(ev, f); dispararImpresionConFotos(); return; }
   const esImg = (ev.documentoTipo || "").startsWith("image/") && ev.documentoUrl;
   $("#print-area").innerHTML = `
     <div style="font-family: Arial, Helvetica, sans-serif; color:#111;">
@@ -3882,6 +3889,68 @@ function imprimirEvaluacionFirmada(trabajadorId, evaluacionId) {
       <p style="font-size:10px;color:#999;margin-top:24px;">Generado el ${new Date().toLocaleString("es-ES")}</p>
     </div>`;
   dispararImpresionConFotos();
+}
+
+// ---------- Formato oficial de Evaluación del Desempeño (evaluaciones importadas del Excel) ----------
+function htmlFormatoOficial(ev, f) {
+  const d = ev.detalle || {};
+  const td = "border:1px solid #444;padding:3px 4px;";
+  const filaPersona = (titulo, p) => `
+    <tr><td colspan="2" style="${td}background:#e8e8e8;font-weight:bold;">${titulo}</td></tr>
+    <tr><td style="${td}width:62%;">Apellidos y Nombres: <b>${p?.nombre || ""}</b></td><td style="${td}">Cédula de Identidad: <b>${p?.cedula || ""}</b></td></tr>
+    <tr><td style="${td}">Cargo o Puesto de trabajo: ${p?.cargo || ""}</td><td style="${td}">Código:</td></tr>
+    <tr><td colspan="2" style="${td}">Ubicación Administrativa: ${p?.ubicacion || ""}</td></tr>`;
+  const modulo = (titulo, cab, items, total) => `
+    <p style="font-weight:bold;text-align:center;margin:10px 0 3px;font-size:11px;">${titulo}</p>
+    <table style="width:100%;border-collapse:collapse;font-size:9px;">
+      <tr><td rowspan="2" style="${td}font-weight:bold;">${cab}</td><td rowspan="2" style="${td}font-weight:bold;text-align:center;">PESO</td><td colspan="5" style="${td}font-weight:bold;text-align:center;">RANGOS</td><td rowspan="2" style="${td}font-weight:bold;text-align:center;">PESO X RANGO</td></tr>
+      <tr>${[1, 2, 3, 4, 5].map(n => `<td style="${td}text-align:center;font-weight:bold;width:22px;">${n}</td>`).join("")}</tr>
+      ${(items || []).map(it => `<tr><td style="${td}">${it.texto}</td><td style="${td}text-align:center;">${it.peso ?? ""}</td>
+        ${[1, 2, 3, 4, 5].map(n => `<td style="${td}text-align:center;font-weight:bold;">${it.columna === n ? (it.rango ?? "") : ""}</td>`).join("")}
+        <td style="${td}text-align:center;">${it.puntos ?? ""}</td></tr>`).join("")}
+      <tr><td style="${td}"></td><td style="${td}text-align:center;font-weight:bold;">${(items || []).reduce((a, it) => a + (Number(it.peso) || 0), 0)}</td><td colspan="5" style="${td}text-align:right;font-weight:bold;">TOTAL:</td><td style="${td}text-align:center;font-weight:bold;">${total ?? ""}</td></tr>
+    </table>`;
+  const firmaImg = f?.estado === "firmada" && f.firmaPng ? `<img src="${f.firmaPng}" style="height:60px;display:block;margin:0 auto;">` : `<div style="height:60px;"></div>`;
+  return `
+  <div style="font-family: Arial, Helvetica, sans-serif; color:#111; font-size:10px;">
+    <div style="display:flex;align-items:center;gap:10px;border-bottom:2px solid #111;padding-bottom:6px;margin-bottom:6px;">
+      <img src="${LOGO_INSTITUCION}" style="width:44px;height:44px;object-fit:contain;">
+      <div style="flex:1;text-align:center;">
+        <div style="font-size:10px;">REPÚBLICA BOLIVARIANA DE VENEZUELA</div>
+        <div style="font-size:10px;">MINISTERIO DEL PODER POPULAR DE PLANIFICACIÓN</div>
+        <div style="font-size:11px;font-weight:bold;">OFICINA DE GESTIÓN HUMANA</div>
+        <div style="font-size:13px;font-weight:bold;">EVALUACIÓN DEL DESEMPEÑO</div>
+      </div>
+      <div style="width:44px;"></div>
+    </div>
+    <table style="width:100%;border-collapse:collapse;font-size:10px;margin-bottom:6px;">
+      <tr><td style="${td}font-weight:bold;">TIPO DE PERSONAL A EVALUAR</td><td colspan="3" style="${td}">${d.tipoPersonal || ""}</td></tr>
+      <tr><td style="${td}font-weight:bold;">PERIODO EVALUADO:</td><td style="${td}">DESDE: ${formatDateDisplay(d.desde)}</td><td colspan="2" style="${td}">HASTA: ${formatDateDisplay(d.hasta)}</td></tr>
+    </table>
+    <table style="width:100%;border-collapse:collapse;font-size:10px;">
+      ${filaPersona("DATOS DEL EVALUADO", d.evaluado)}
+      ${filaPersona("DATOS DEL EVALUADOR", d.evaluador)}
+      ${filaPersona("DATOS DEL SUPERVISOR DEL EVALUADOR", d.supervisor)}
+    </table>
+    ${modulo("MÓDULO “I” — ESTABLECIMIENTO Y EVALUACIÓN DE OBJETIVOS DEL DESEMPEÑO INDIVIDUAL", "OBJETIVOS DEL DESEMPEÑO INDIVIDUAL (ODIS)", d.modulo1, d.total1)}
+    ${modulo("MÓDULO “II” — EVALUACIÓN DE LAS COMPETENCIAS", "COMPETENCIAS", d.modulo2, d.total2)}
+    <p style="font-weight:bold;text-align:center;margin:10px 0 3px;font-size:11px;">MÓDULO “III”</p>
+    <table style="width:100%;border-collapse:collapse;font-size:10px;">
+      <tr><td style="${td}">Total Módulo “I”</td><td style="${td}text-align:center;font-weight:bold;">${d.total1 ?? ""}</td><td rowspan="3" style="${td}text-align:center;"><div style="font-size:9px;">RANGO DE ACTUACIÓN</div><b style="font-size:12px;">${ev.rangoActuacion || ""}</b></td></tr>
+      <tr><td style="${td}">Total Módulo “II”</td><td style="${td}text-align:center;font-weight:bold;">${d.total2 ?? ""}</td></tr>
+      <tr><td style="${td}">Total Módulo “I” + “II”</td><td style="${td}text-align:center;font-weight:bold;">${d.totalFinal ?? ""}</td></tr>
+    </table>
+    <p style="font-weight:bold;text-align:center;margin:10px 0 3px;font-size:11px;">MÓDULO “IV” — ACOTACIONES DEL SUPERVISOR EVALUADOR</p>
+    <div style="${td}min-height:40px;font-size:10px;">${ev.comentarios || ""}</div>
+    ${f?.observaciones || f?.conforme === false ? `<p style="font-size:10px;margin:6px 0 0;"><b>Observaciones del evaluado:</b> ${f.conforme === false ? "No está conforme. " : ""}${f.observaciones || ""}</p>` : ""}
+    <div style="display:flex;justify-content:space-between;gap:20px;margin-top:22px;text-align:center;font-size:10px;">
+      <div style="flex:1;">${firmaImg}<div style="border-top:1px solid #111;padding-top:3px;font-weight:bold;">FIRMA DEL EVALUADO</div>
+        ${f?.estado === "firmada" ? `<div style="font-size:8px;color:#555;">Firmado desde celular el ${fechaFirmaTexto(f)}</div>` : ""}</div>
+      <div style="flex:1;"><div style="height:60px;"></div><div style="border-top:1px solid #111;padding-top:3px;font-weight:bold;">FIRMA DEL SUPERVISOR INMEDIATO</div></div>
+      <div style="flex:1;"><div style="height:60px;"></div><div style="border-top:1px solid #111;padding-top:3px;font-weight:bold;">SUPERVISOR MEDIATO</div></div>
+    </div>
+    <p style="text-align:right;margin-top:8px;font-size:10px;">Fecha: ${formatDateDisplay(ev.fecha)}</p>
+  </div>`;
 }
 
 // ---------- Dashboard: quién falta por firmar la evaluación ----------

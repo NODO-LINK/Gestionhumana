@@ -38,6 +38,11 @@
   .muted { color: var(--ink3); font-size:13px; }
   img.adj { max-width:100%; border-radius:10px; border:1px solid #dde3ee; margin-top:6px; }
   a { color: var(--amberD); }
+  table.tm { width:100%; border-collapse:collapse; font-size:12.5px; }
+  table.tm th { text-align:left; font-size:10px; text-transform:uppercase; color: var(--ink3); border-bottom:1px solid #dde3ee; padding:4px 3px; }
+  table.tm td { border-bottom:1px solid #eef1f6; padding:6px 3px; vertical-align:top; }
+  table.tm td.n { text-align:center; white-space:nowrap; font-weight:600; }
+  table.tm tr.tot td { font-weight:800; border-bottom:0; }
 </style>
 </head>
 <body>
@@ -96,6 +101,29 @@ async function cargar() {
   mostrarFormulario(ref, f);
 }
 
+function tablaModulo(titulo, items, total) {
+  const rangoTxt = (v) => v == null ? "—" : String(v);
+  return `<p class="lbl" style="margin-top:14px;">${titulo}</p>
+    <table class="tm"><thead><tr><th>Criterio</th><th>Peso</th><th>Rango</th><th>Pts</th></tr></thead><tbody>
+    ${items.map(it => `<tr><td>${esc(it.texto)}</td><td class="n">${it.peso ?? ""}</td><td class="n">${rangoTxt(it.rango)}</td><td class="n">${it.puntos ?? ""}</td></tr>`).join("")}
+    <tr class="tot"><td>TOTAL</td><td></td><td></td><td class="n">${total ?? ""}</td></tr></tbody></table>`;
+}
+
+function bloqueDetalle(f) {
+  const d = f.detalle;
+  if (!d) return "";
+  return `
+    <div class="card">
+      <p class="lbl">Período evaluado</p><p class="val">${esc(f.periodoTexto || "")}</p>
+      <p class="lbl">Evaluador</p><p class="val">${esc(d.evaluador?.nombre || "")}<br><span class="muted">${esc(d.evaluador?.cargo || "")}</span></p>
+      <p class="lbl">Supervisor del evaluador</p><p class="val">${esc(d.supervisor?.nombre || "")}<br><span class="muted">${esc(d.supervisor?.cargo || "")}</span></p>
+      ${tablaModulo("Módulo I · Objetivos de desempeño individual", d.modulo1 || [], d.total1)}
+      ${tablaModulo("Módulo II · Competencias", d.modulo2 || [], d.total2)}
+      <p class="lbl" style="margin-top:14px;">Módulo III · Calificación final</p>
+      <p class="val">Total Módulo I + II: <b>${d.totalFinal ?? "—"}</b> puntos<br>Rango de actuación: <b>${esc(f.rangoActuacion || "")}</b></p>
+    </div>`;
+}
+
 function bloqueEvaluacion(f) {
   const esImg = (f.documentoTipo || "").startsWith("image/") && f.documentoUrl;
   return `
@@ -105,12 +133,13 @@ function bloqueEvaluacion(f) {
         <div><p class="lbl">Fecha</p><p class="val">${fDate(f.fecha)}</p></div>
         <div style="text-align:right;"><p class="lbl">Calificación</p><p class="val"><span class="chip">${esc(f.calificacion)}</span></p></div>
       </div>
-      <p class="lbl">Comentarios de la evaluación</p>
+      <p class="lbl">${f.detalle ? "Módulo IV · Acotaciones del supervisor evaluador" : "Comentarios de la evaluación"}</p>
       <p class="coment">${esc(f.comentarios)}</p>
       ${esImg ? `<p class="lbl" style="margin-top:12px;">Documento</p><a href="${f.documentoUrl}" target="_blank"><img class="adj" src="${f.documentoUrl}" alt="Documento de la evaluación"></a>` : ""}
       ${f.documentoUrl && !esImg ? `<p><a href="${f.documentoUrl}" target="_blank">📎 Ver documento de la evaluación</a></p>` : ""}
       ${f.driveUrl ? `<p><a href="${esc(f.driveUrl)}" target="_blank" rel="noopener">📁 Ver documento en Google Drive</a></p>` : ""}
-    </div>`;
+    </div>
+    ${bloqueDetalle(f)}`;
 }
 
 function mostrarFirmada(f) {
